@@ -143,11 +143,91 @@ public final class ModRuntime {
     public static List<String> sdcardEnv(File gameHome, String titleId, File packDir) {
         List<String> out = new java.util.ArrayList<>();
         if (gameHome == null) return out;
-        out.add("DM_SDCARD=" + new File(gameHome, "sdcard").getPath());
+        File sdRoot = new File(gameHome, "sdcard");
+        out.add("DM_SDCARD=" + sdRoot.getPath());
+        List<File> overlays = ModStore.enabledSdcardDirs(forStart(gameHome, titleId, packDir));
+        if ("01006A800016E000".equalsIgnoreCase(titleId) && !overlays.isEmpty()) syncArcropolisPresets(sdRoot, overlays);
         StringBuilder b = new StringBuilder();
-        for (File d : ModStore.enabledSdcardDirs(forStart(gameHome, titleId, packDir))) { if (b.length() > 0) b.append(':'); b.append(d.getPath()); }
+        for (File d : overlays) { if (b.length() > 0) b.append(':'); b.append(d.getPath()); }
         if (b.length() > 0) out.add("DM_SDCARD_OVERLAY=" + b);
         return out;
+    }
+
+    /**
+     * ARCropolis 4.1.4 keeps an exact-case Hash40 whitelist in {@code sd:/ultimate/arcropolis/config/<uid1>/<uid2>/presets}, leaving any newly added
+     * {@code ultimate/mods/<Folder>} disabled by default once {@code presets} exists. When a player installs and enables a new SSBU mod in Peanuts,
+     * auto-add its Hash40 once (tracked in {@code peanuts_seen_mods.txt}) so it takes effect on the first launch while still honoring later manual
+     * toggles in ARCropolis's in-game Mod Manager.
+     */
+    private static void syncArcropolisPresets(File sdRoot, List<File> overlays) {
+        try {
+            java.util.LinkedHashSet<String> activeHashes = new java.util.LinkedHashSet<>();
+            java.util.List<File> roots = new java.util.ArrayList<>(overlays);
+            roots.add(sdRoot);
+            for (File r : roots) {
+                File modsDir = new File(new File(r, "ultimate"), "mods");
+                File[] dirs = modsDir.listFiles(File::isDirectory);
+                if (dirs == null) continue;
+                for (File d : dirs) {
+                    if (d.getName().startsWith(".")) continue;
+                    byte[] utf8 = ("sd:/ultimate/mods/" + d.getName()).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+                    crc.update(utf8);
+                    long h40 = (((long) utf8.length) << 32) | (crc.getValue() & 0xFFFFFFFFL);
+                    activeHashes.add(Long.toUnsignedString(h40));
+                }
+            }
+            if (activeHashes.isEmpty()) return;
+            File arcRoot = new File(new File(sdRoot, "ultimate"), "arcropolis");
+            File cfgRoot = new File(arcRoot, "config");
+            if (!cfgRoot.isDirectory()) return;
+            File seenFile = new File(arcRoot, "peanuts_seen_mods.txt");
+            java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
+            if (seenFile.isFile()) {
+                for (String l : Files.readAllLines(seenFile.toPath(), java.nio.charset.StandardCharsets.UTF_8)) {
+                    String t = l.trim();
+                    if (!t.isEmpty()) seen.add(t);
+                }
+            }
+            java.util.List<String> fresh = new java.util.ArrayList<>();
+            for (String h : activeHashes) if (!seen.contains(h)) fresh.add(h);
+            if (fresh.isEmpty()) return;
+            boolean updated = false;
+            File[] uid1s = cfgRoot.listFiles(File::isDirectory);
+            if (uid1s != null) for (File u1 : uid1s) {
+                File[] uid2s = u1.listFiles(File::isDirectory);
+                if (uid2s == null) continue;
+                for (File u2 : uid2s) {
+                    File presets = new File(u2, "presets");
+                    if (!presets.isFile()) continue;
+                    String raw = new String(Files.readAllBytes(presets.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+                    java.util.LinkedHashSet<String> entries = new java.util.LinkedHashSet<>();
+                    java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\d+").matcher(raw);
+                    while (m.find()) entries.add(m.group());
+                    int before = entries.size();
+                    entries.addAll(fresh);
+                    if (entries.size() != before) {
+                        String json = "[" + String.join(",", entries) + "]";
+                        File tmp = new File(u2, "presets.tmp");
+                        Files.write(tmp.toPath(), json.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                        Files.move(tmp.toPath(), presets.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                    }
+                    updated = true;
+                }
+            }
+            if (updated) {
+                seen.addAll(fresh);
+                File tmp = new File(arcRoot, "peanuts_seen_mods.tmp");
+                Files.write(tmp.toPath(), (String.join("\n", seen) + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                Files.move(tmp.toPath(), seenFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                File cacheRoot = new File(arcRoot, "cache");
+                File[] vers = cacheRoot.listFiles(File::isDirectory);
+                if (vers != null) for (File v : vers) {
+                    new File(v, "discovery.cache").delete();
+                    new File(v, "config_merged.cache").delete();
+                }
+            }
+        } catch (IOException | RuntimeException e) { /* best effort: never block launch */ }
     }
 
     /**

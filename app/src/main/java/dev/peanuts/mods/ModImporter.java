@@ -41,9 +41,14 @@ public final class ModImporter {
         public final String error;     // null when ok
         public final String modName;   // the folder name actually used under <modsRoot>/<titleId>/, null when !ok
         public final String kind;      // ModStore.KIND_FILES / KIND_CODE, null when !ok
-        private Result(boolean ok, String error, String modName, String kind) { this.ok = ok; this.error = error; this.modName = modName; this.kind = kind; }
-        static Result fail(String msg) { return new Result(false, msg, null, null); }
-        static Result ok(String name, String kind) { return new Result(true, null, name, kind); }
+        public final List<String> skippedPrereqs;   // duplicate prerequisite files/plugins automatically skipped because an enabled mod already provides them
+        private Result(boolean ok, String error, String modName, String kind, List<String> skippedPrereqs) {
+            this.ok = ok; this.error = error; this.modName = modName; this.kind = kind;
+            this.skippedPrereqs = skippedPrereqs == null ? java.util.Collections.emptyList() : java.util.Collections.unmodifiableList(new ArrayList<>(skippedPrereqs));
+        }
+        static Result fail(String msg) { return new Result(false, msg, null, null, null); }
+        static Result ok(String name, String kind) { return new Result(true, null, name, kind, null); }
+        static Result ok(String name, String kind, List<String> skipped) { return new Result(true, null, name, kind, skipped); }
     }
 
     /** Reports copy progress for the (possibly large, GB-scale) romfs tree; {@code totalBytes} may be 0 when it could not be estimated cheaply */
@@ -90,7 +95,8 @@ public final class ModImporter {
             if (pickAddOn > 0) { layout.addOns.put(pickAddOn, layout.romfs); layout.romfs = null; }
             // Folders for the SD card alone are read only by a mod's code (Cobalt's mods for Fire Emblem Engage). Without a plugin of their own or such a mod for
             // the game, nothing ever reads them: a game mod in a layout this does not know went in there and stayed at "Next start" (#2602)
-            if (layout.root == null && layout.exefsPatches == null && layout.addOns.isEmpty() && !layout.sdcard.isEmpty() && !hasNro(staging)
+            boolean hasArcOrSkyline = !layout.arcMods.isEmpty() || layout.bareArcMod != null || !layout.skylineNros.isEmpty() || layout.skylinePluginsDir != null;
+            if (layout.root == null && layout.exefsPatches == null && layout.addOns.isEmpty() && !hasArcOrSkyline && !layout.sdcard.isEmpty() && !hasNro(staging)
                     && ModStore.list(modsRoot, titleId).stream().noneMatch(m -> m.hasCode() || m.hasNros())) {
                 List<String> names = new ArrayList<>();
                 for (File d : layout.sdcard) names.add(d.getName());
@@ -121,6 +127,7 @@ public final class ModImporter {
             // and ModStore.sweepDeleted knows it by this file
             Files.write(new File(dest, ModStore.INSTALLING).toPath(), new byte[0]);
             boolean anyCode = false;
+            List<String> skippedPrereqs = new ArrayList<>();
             if (port != null) {
                 // the port's files only: the mod's code and the files the port leaves out never reach the mods folder
                 Map<String, File> plan = port.plan(layout.root);
@@ -134,19 +141,59 @@ public final class ModImporter {
                 }
                 PortInstall.installed(dest, titleId.toUpperCase(Locale.ROOT), port, layout.root, port.plan(ModPort.files(layout.root).keySet()), wrote);   // what a later version of the kit changes it with
             } else {
-                if (layout.romfs != null && layout.romfs.isDirectory()) copyTree(layout.romfs, new File(dest, "romfs"), progress);
-                if (layout.exefs != null && layout.exefs.isDirectory() && hasFiles(layout.exefs)) { copyTree(layout.exefs, new File(dest, "exefs"), progress); anyCode = true; }
+                InstalledPrereqs installed = collectInstalledPrereqs(modsRoot, titleId);
+                if (layout.romfs != null && layout.romfs.isDirectory()) {
+                    copyRomfsDedup(layout.romfs, new File(dest, "romfs"), installed, skippedPrereqs, progress);
+                    pruneEmptyDirs(new File(dest, "romfs"));
+                }
+                if (layout.exefs != null && layout.exefs.isDirectory() && hasFiles(layout.exefs)) {
+                    copyExefsDedup(layout.exefs, new File(dest, "exefs"), installed, skippedPrereqs, progress);
+                    pruneEmptyDirs(new File(dest, "exefs"));
+                    if (new File(dest, "exefs").isDirectory() && hasFiles(new File(dest, "exefs"))) anyCode = true;
+                }
                 if (layout.exefsPatches != null && layout.exefsPatches.isDirectory() && hasIps(layout.exefsPatches)) {
                     copyTree(layout.exefsPatches, new File(dest, "exefs_patches"), progress); anyCode = true;
                 }
                 if (layout.cheats != null && layout.cheats.isDirectory() && hasFiles(layout.cheats)) copyTree(layout.cheats, new File(dest, "cheats"), progress);
                 for (Map.Entry<Integer, File> e : layout.addOns.entrySet()) copyTree(e.getValue(), new File(dest, "aoc/" + e.getKey() + "/romfs"), progress);   // ModStore.Mod.addOnRomfs
-                for (File sd : layout.sdcard) copyTree(sd, new File(new File(dest, "sdcard"), sd.getName()), progress);   // SD card files (ModStore.Mod.sdcard)
+                for (File sd : layout.sdcard) {
+                    copySdcardDedup(sd, new File(new File(dest, "sdcard"), sd.getName()), titleId, installed, skippedPrereqs, progress);   // SD card files (ModStore.Mod.sdcard)
+                }
+                if (layout.skylinePluginsDir != null && layout.skylinePluginsDir.isDirectory()) {
+                    copySkylinePluginsDedup(layout.skylinePluginsDir, new File(dest, "romfs/skyline/plugins"), installed, skippedPrereqs, progress);
+                    pruneEmptyDirs(new File(dest, "romfs"));
+                }
+                if (!layout.skylineNros.isEmpty()) {
+                    File plugDir = new File(dest, "romfs/skyline/plugins");
+                    for (File nro : layout.skylineNros) {
+                        if (installed.hasPlugin(nro.getName())) {
+                            recordSkipped(skippedPrereqs, nro.getName());
+                            continue;
+                        }
+                        Files.createDirectories(plugDir.toPath());
+                        Files.copy(nro.toPath(), new File(plugDir, nro.getName()).toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+                    }
+                    pruneEmptyDirs(new File(dest, "romfs"));
+                }
+                if (layout.bareArcMod != null && layout.bareArcMod.isDirectory()) {
+                    copyTree(layout.bareArcMod, new File(dest, "sdcard/ultimate/mods/" + name), progress);
+                }
+                for (File am : layout.arcMods) {
+                    if (isSsbu(titleId) && installed.hasDionysusModes && am.getName().equalsIgnoreCase("Dionysus Modes")) {
+                        recordSkipped(skippedPrereqs, am.getName());
+                        continue;
+                    }
+                    copyTree(am, new File(dest, "sdcard/ultimate/mods/" + am.getName()), progress);
+                }
+                pruneEmptyDirs(new File(dest, "sdcard"));
                 if (carried != null) PortInstall.carry(layout.root, dest);
             }
             if (!new File(dest, "romfs").isDirectory() && !new File(dest, "exefs").isDirectory() && !new File(dest, "exefs_patches").isDirectory()
                     && !new File(dest, "cheats").isDirectory() && !new File(dest, "aoc").isDirectory() && !new File(dest, "sdcard").isDirectory()) {
                 deleteTree(dest);
+                if (!skippedPrereqs.isEmpty()) {
+                    return Result.fail("All prerequisite plugins in this mod are already installed and were skipped: " + String.join(", ", skippedPrereqs) + ".");
+                }
                 return Result.fail("The mod's folders were all empty once copied; nothing was imported.");
             }
             ModStore.Mod m = new ModStore.Mod(dest);
@@ -160,7 +207,8 @@ public final class ModImporter {
             m.kind = anyCode ? ModStore.KIND_CODE : ModStore.KIND_FILES;
             Files.deleteIfExists(new File(dest, ModStore.INSTALLING).toPath());   // complete: the manifest below makes it a mod
             ModStore.save(m);
-            return Result.ok(name, m.kind);
+            ModStore.invalidateCache(dest);
+            return Result.ok(name, m.kind, skippedPrereqs);
         } catch (IOException | RuntimeException | OutOfMemoryError e) {   // a damaged archive in a port (Sarc, Msbt, Bntx) ends the install, not the app
             // RuntimeException too: a file name the file system does not take (InvalidPathException) or a walk that fails (UncheckedIOException) ended the
             // import's thread without a result, and the section showed "Installing a mod" until the app was closed. What was copied goes: a failed copy
@@ -184,6 +232,54 @@ public final class ModImporter {
         String mismatchedTitleId;   // set only for the Atmosphère case when contents/<TID> doesn't match the game
         final java.util.TreeMap<Integer, File> addOns = new java.util.TreeMap<>();   // add-on index → the romfs folder made for that add-on (#633)
         List<File> sdcard = new ArrayList<>();   // the folders of an SD card's root beside atmosphere/ (Cobalt's engage/): the mod's SD card files
+        File skylinePluginsDir;                  // standalone skyline/plugins/ folder without romfs/ wrapper
+        List<File> skylineNros = new ArrayList<>();   // standalone lib*.nro Skyline plugins at staging root
+        File bareArcMod;                         // bare SSBU ARCropolis mod folder (fighter/, ui/, config.json, etc. at root)
+        List<File> arcMods = new ArrayList<>();  // SSBU ARCropolis mod folder(s) missing the ultimate/mods/ prefix
+    }
+
+    private static final String SSBU_TITLE_ID = "01006A800016E000";
+    private static final java.util.Set<String> SSBU_ARC_DIRS = new java.util.HashSet<>(java.util.Arrays.asList(
+            "fighter", "stage", "sound", "ui", "effect", "param", "stream;", "assist", "item", "camera",
+            "prebuilt;", "standard", "campaign", "spirits", "smash", "movie", "pokemon", "boss", "enemy", "flags"));
+    private static final java.util.Set<String> SSBU_ARC_FILES = new java.util.HashSet<>(java.util.Arrays.asList(
+            "plugin.nro", "config.json", "info.toml", "menu.toml", "preview.webp"));
+
+    private static boolean isSsbu(String titleId) { return SSBU_TITLE_ID.equalsIgnoreCase(titleId); }
+
+    /** Whether dir looks like a Super Smash Bros. Ultimate ARCropolis mod folder (GameBanana zip layout) */
+    private static boolean looksLikeArcropolisMod(File dir) {
+        File[] kids = dir == null ? null : dir.listFiles();
+        if (kids == null) return false;
+        for (File k : kids) {
+            String n = k.getName().toLowerCase(Locale.ROOT);
+            if (k.isDirectory() && SSBU_ARC_DIRS.contains(n)) return true;
+            if (k.isFile() && SSBU_ARC_FILES.contains(n)) return true;
+        }
+        return false;
+    }
+
+    /** Standalone Skyline plugin NROs at root (lib*.nro, excluding ARCropolis mod plugin.nro) */
+    private static List<File> rootSkylineNros(File dir) {
+        List<File> out = new ArrayList<>();
+        File[] kids = dir == null ? null : dir.listFiles(File::isFile);
+        if (kids != null) for (File k : kids) {
+            String n = k.getName().toLowerCase(Locale.ROOT);
+            if (n.endsWith(".nro") && !n.equals("plugin.nro")) out.add(k);
+        }
+        out.sort(null);
+        return out;
+    }
+
+    /** Splits SD card root folders for SSBU so bare ARCropolis mod folders alongside atmosphere/ also land in sdcard/ultimate/mods/ */
+    private static void collectSdcard(File root, String titleId, Layout l) {
+        for (File k : sdcardFolders(root)) {
+            if (isSsbu(titleId) && !k.getName().equalsIgnoreCase("ultimate") && !k.getName().equalsIgnoreCase("skyline") && looksLikeArcropolisMod(k)) {
+                l.arcMods.add(k);
+            } else {
+                l.sdcard.add(k);
+            }
+        }
     }
 
     /** an SD card's root folders other than atmosphere/ (and a zip's own __MACOSX or dotfolders), each with something in it: what a mod's code reads from
@@ -217,8 +313,20 @@ public final class ModImporter {
     }
 
     private static Layout detect(File staging, String titleId) {
+        // Many Switch mod archives wrap their SD card root in a single sdmc/ folder (sdmc/atmosphere/..., sdmc/ultimate/...)
+        File[] topDirs = staging.listFiles(File::isDirectory);
+        File sdmc = null;
+        int realTop = 0;
+        if (topDirs != null) for (File d : topDirs) {
+            String n = d.getName();
+            if (n.startsWith(".") || n.equalsIgnoreCase("__MACOSX")) continue;
+            if (n.equalsIgnoreCase("sdmc")) sdmc = d;
+            realTop++;
+        }
+        if (realTop == 1 && sdmc != null) return detect(sdmc, titleId);
         Layout l = detectHere(staging, titleId);
-        if (l != null && (l.root != null || l.exefsPatches != null || !l.addOns.isEmpty() || l.mismatchedTitleId != null)) return l;
+        if (l != null && (l.root != null || l.exefsPatches != null || !l.addOns.isEmpty() || l.mismatchedTitleId != null
+                || l.skylinePluginsDir != null || !l.skylineNros.isEmpty() || l.bareArcMod != null || !l.arcMods.isEmpty())) return l;
         // a download unpacked into a folder of its own once more (<name>/<name>/atmosphere/..., even beside a README or __MACOSX): the one real folder
         // inside is the mod. Without this its atmosphere/ went in as SD card files, where no mod kit knows them and no check of its code reaches (CTGP Deluxe 1.1.1)
         File[] dirs = staging.listFiles(File::isDirectory);
@@ -231,7 +339,8 @@ public final class ModImporter {
         }
         if (nDirs == 1) {
             Layout in = detect(only, titleId);
-            if (in != null && (in.root != null || in.exefsPatches != null || !in.addOns.isEmpty() || in.mismatchedTitleId != null)) return in;
+            if (in != null && (in.root != null || in.exefsPatches != null || !in.addOns.isEmpty() || in.mismatchedTitleId != null
+                    || in.skylinePluginsDir != null || !in.skylineNros.isEmpty() || in.bareArcMod != null || !in.arcMods.isEmpty())) return in;
         }
         return l;
     }
@@ -261,7 +370,7 @@ public final class ModImporter {
                         l.cheats = new File(match, "cheats");
                     }
                     l.exefsPatches = new File(atmosphere, "exefs_patches");
-                    l.sdcard = inside ? new ArrayList<>() : sdcardFolders(staging);   // an SD card's root: its other folders are the mod's SD card files
+                    if (!inside) collectSdcard(staging, titleId, l);   // an SD card's root: its other folders are the mod's SD card files
                     return l;   // no suggestedName: the Atmosphère layout has no embedded mod name, only a title ID folder
                 }
                 if (firstOther != null) { l.mismatchedTitleId = firstOther.getName().toUpperCase(Locale.ROOT); return l; }
@@ -339,8 +448,55 @@ public final class ModImporter {
                 return l;
             }
             if (nCandidates == 0 && !l.addOns.isEmpty()) return l;   // add-on files alone: named after the picked zip or folder, not a title ID
+            // Standalone Skyline plugin layout: skyline/plugins/*.nro without a romfs/ wrapper
+            File skyPlugs = new File(new File(staging, "skyline"), "plugins");
+            if (nCandidates == 0 && skyPlugs.isDirectory() && hasNro(skyPlugs)) {
+                l.skylinePluginsDir = skyPlugs;
+                return l;
+            }
+            // SSBU ARCropolis GameBanana layouts:
+            // (a) bare mod directly at staging root (fighter/, ui/, sound/, stage/, config.json, info.toml, plugin.nro...)
+            // (b) mods/<ModFolder>/... (missing the ultimate/ prefix)
+            // (c) one or more <ModFolder>/{fighter,ui,sound,stage,config.json,info.toml,plugin.nro...} folders at root
+            if (nCandidates == 0 && isSsbu(titleId) && !new File(staging, "ultimate").isDirectory()) {
+                if (looksLikeArcropolisMod(staging)) {
+                    l.bareArcMod = staging;
+                    return l;
+                }
+                File bareMods = new File(staging, "mods");
+                if (bareMods.isDirectory() && !new File(bareMods, "contents").isDirectory()) {
+                    File[] sub = bareMods.listFiles(File::isDirectory);
+                    if (sub != null) {
+                        java.util.Arrays.sort(sub);
+                        for (File s : sub) if (looksLikeArcropolisMod(s)) l.arcMods.add(s);
+                    }
+                    if (!l.arcMods.isEmpty()) {
+                        if (l.arcMods.size() == 1) l.suggestedName = l.arcMods.get(0).getName();
+                        return l;
+                    }
+                }
+                List<File> foundArc = new ArrayList<>();
+                for (File k : kids) {
+                    String n = k.getName();
+                    if (n.startsWith(".") || n.equalsIgnoreCase("__MACOSX") || n.equalsIgnoreCase("atmosphere")) continue;
+                    if (looksLikeArcropolisMod(k)) foundArc.add(k);
+                }
+                if (!foundArc.isEmpty()) {
+                    foundArc.sort(null);
+                    l.arcMods.addAll(foundArc);
+                    if (foundArc.size() == 1) l.suggestedName = foundArc.get(0).getName();
+                    return l;
+                }
+            }
             // no game folder at all, only an SD card's root: a mod for a mod with code, which a console's player extracts to the card (Cobalt's mods: engage/mods/<name>/)
             if (nCandidates == 0 && !(l.sdcard = sdcardFolders(staging)).isEmpty()) return l;
+        }
+        // Standalone Skyline plugin .nro file(s) zipped directly at root (e.g. libnro_hook.nro, libparam_config.nro)
+        List<File> rootNros = rootSkylineNros(staging);
+        if (!rootNros.isEmpty()) {
+            Layout l = new Layout();
+            l.skylineNros.addAll(rootNros);
+            return l;
         }
         return null;
     }
@@ -460,6 +616,182 @@ public final class ModImporter {
             if (kids != null && kids.length > 0) return true;
         }
         return false;
+    }
+
+    private static final class InstalledPrereqs {
+        boolean hasSubsdk9;
+        boolean hasMainNpdm;
+        boolean hasDionysusModes;
+        final java.util.Set<String> pluginKeys = new java.util.HashSet<>();
+        boolean hasSkylineLoader() { return hasSubsdk9 && !pluginKeys.isEmpty(); }
+        boolean hasPlugin(String fileName) {
+            if (fileName == null || !fileName.toLowerCase(Locale.ROOT).endsWith(".nro")) return false;
+            return pluginKeys.contains(pluginKey(fileName));
+        }
+    }
+
+    /** Normalized Skyline plugin key: lowercase, optional leading "lib" and separators stripped so lib_paramconfig.nro == libparam_config.nro == param_config.nro */
+    private static String pluginKey(String fileName) {
+        String s = fileName.toLowerCase(Locale.ROOT);
+        if (s.startsWith("lib")) s = s.substring(3);
+        return s.replace("_", "").replace("-", "");
+    }
+
+    private static void recordSkipped(List<String> skipped, String label) {
+        if (!skipped.contains(label)) skipped.add(label);
+    }
+
+    /** Scans enabled mods already installed for this title to identify hook loaders (subsdk9) and Skyline plugins already provided */
+    private static InstalledPrereqs collectInstalledPrereqs(File modsRoot, String titleId) {
+        InstalledPrereqs p = new InstalledPrereqs();
+        for (ModStore.Mod m : ModStore.list(modsRoot, titleId)) {
+            if (!m.enabled) continue;
+            File ex = m.exefs();
+            if (ex.isDirectory()) {
+                String[] kids = ex.list();
+                if (kids != null) for (String k : kids) {
+                    if (k.equalsIgnoreCase("subsdk9")) p.hasSubsdk9 = true;
+                    else if (k.equalsIgnoreCase("main.npdm")) p.hasMainNpdm = true;
+                }
+            }
+            collectPluginKeys(new File(new File(m.romfs(), "skyline"), "plugins"), p.pluginKeys);
+            if (isSsbu(titleId)) {
+                File ultMods = new File(new File(m.sdcard(), "ultimate"), "mods");
+                File[] dirs = ultMods.listFiles(File::isDirectory);
+                if (dirs != null) for (File d : dirs) {
+                    if (d.getName().equalsIgnoreCase("Dionysus Modes")) p.hasDionysusModes = true;
+                }
+            }
+        }
+        return p;
+    }
+
+    private static void collectPluginKeys(File dir, java.util.Set<String> out) {
+        File[] kids = dir == null || !dir.isDirectory() ? null : dir.listFiles();
+        if (kids == null) return;
+        for (File k : kids) {
+            if (k.isDirectory()) collectPluginKeys(k, out);
+            else if (k.getName().toLowerCase(Locale.ROOT).endsWith(".nro")) out.add(pluginKey(k.getName()));
+        }
+    }
+
+    private static void copyExefsDedup(File src, File dst, InstalledPrereqs installed, List<String> skipped, Progress progress) throws IOException {
+        File[] kids = src.listFiles();
+        if (kids == null) return;
+        boolean srcHasSubsdk9 = false;
+        for (File k : kids) if (k.isFile() && k.getName().equalsIgnoreCase("subsdk9")) { srcHasSubsdk9 = true; break; }
+        long total = estimateSize(src);
+        long[] done = {0};
+        for (File k : kids) {
+            String n = k.getName();
+            if (k.isFile() && installed.hasSkylineLoader() && n.equalsIgnoreCase("subsdk9")) {
+                recordSkipped(skipped, n);
+                continue;
+            }
+            if (k.isFile() && installed.hasSkylineLoader() && installed.hasMainNpdm && srcHasSubsdk9 && n.equalsIgnoreCase("main.npdm")) {
+                continue;   // companion npdm shipped alongside duplicate Skyline/Ozone subsdk9
+            }
+            if (k.isDirectory()) {
+                copyTree(k, new File(dst, n), progress);
+            } else {
+                Files.createDirectories(dst.toPath());
+                Files.copy(k.toPath(), new File(dst, n).toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+                done[0] += k.length();
+                progress.onProgress(done[0], total, n);
+            }
+        }
+    }
+
+    private static void copyRomfsDedup(File src, File dst, InstalledPrereqs installed, List<String> skipped, Progress progress) throws IOException {
+        if (installed.pluginKeys.isEmpty()) { copyTree(src, dst, progress); return; }
+        long total = estimateSize(src);
+        long[] done = {0};
+        Path srcPath = src.toPath(), dstPath = dst.toPath();
+        Files.walkFileTree(srcPath, new SimpleFileVisitor<Path>() {
+            @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+                Path rel = srcPath.relativize(file);
+                String relStr = rel.toString().replace('\\', '/').toLowerCase(Locale.ROOT);
+                String fname = file.getFileName().toString();
+                if (relStr.startsWith("skyline/plugins/") && fname.toLowerCase(Locale.ROOT).endsWith(".nro") && installed.hasPlugin(fname)) {
+                    recordSkipped(skipped, fname);
+                    return FileVisitResult.CONTINUE;
+                }
+                Path target = dstPath.resolve(rel);
+                if (target.getParent() != null) Files.createDirectories(target.getParent());
+                Files.copy(file, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+                done[0] += attrs.size();
+                progress.onProgress(done[0], total, fname);
+                return FileVisitResult.CONTINUE;
+            }
+        });
+    }
+
+    private static void copySkylinePluginsDedup(File src, File dst, InstalledPrereqs installed, List<String> skipped, Progress progress) throws IOException {
+        long total = estimateSize(src);
+        long[] done = {0};
+        Path srcPath = src.toPath(), dstPath = dst.toPath();
+        Files.walkFileTree(srcPath, new SimpleFileVisitor<Path>() {
+            @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+                String fname = file.getFileName().toString();
+                if (fname.toLowerCase(Locale.ROOT).endsWith(".nro") && installed.hasPlugin(fname)) {
+                    recordSkipped(skipped, fname);
+                    return FileVisitResult.CONTINUE;
+                }
+                Path target = dstPath.resolve(srcPath.relativize(file));
+                if (target.getParent() != null) Files.createDirectories(target.getParent());
+                Files.copy(file, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+                done[0] += attrs.size();
+                progress.onProgress(done[0], total, fname);
+                return FileVisitResult.CONTINUE;
+            }
+        });
+    }
+
+    private static void copySdcardDedup(File src, File dst, String titleId, InstalledPrereqs installed, List<String> skipped, Progress progress) throws IOException {
+        if (!isSsbu(titleId) || !installed.hasDionysusModes || !src.getName().equalsIgnoreCase("ultimate")) {
+            copyTree(src, dst, progress);
+            return;
+        }
+        long total = estimateSize(src);
+        long[] done = {0};
+        Path srcPath = src.toPath(), dstPath = dst.toPath();
+        Files.walkFileTree(srcPath, new SimpleFileVisitor<Path>() {
+            @Override public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
+                Path rel = srcPath.relativize(dir);
+                String relStr = rel.toString().replace('\\', '/').toLowerCase(Locale.ROOT);
+                if (relStr.equals("mods/dionysus modes")) {
+                    recordSkipped(skipped, dir.getFileName().toString());
+                    return FileVisitResult.SKIP_SUBTREE;
+                }
+                return FileVisitResult.CONTINUE;
+            }
+            @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+                Path target = dstPath.resolve(srcPath.relativize(file));
+                if (target.getParent() != null) Files.createDirectories(target.getParent());
+                Files.copy(file, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+                done[0] += attrs.size();
+                progress.onProgress(done[0], total, file.getFileName().toString());
+                return FileVisitResult.CONTINUE;
+            }
+        });
+    }
+
+    /** Removes empty directories bottom-up so skipped duplicate prerequisites leave no empty exefs/ or romfs/ trees behind */
+    private static boolean pruneEmptyDirs(File dir) {
+        if (dir == null || !dir.isDirectory()) return true;
+        File[] kids = dir.listFiles();
+        boolean empty = true;
+        if (kids != null) {
+            for (File k : kids) {
+                if (k.isDirectory()) {
+                    if (!pruneEmptyDirs(k)) empty = false;
+                } else {
+                    empty = false;
+                }
+            }
+        }
+        if (empty) dir.delete();
+        return empty;
     }
 
     /** A plain recursive copy (the source is the player's own staging copy, already off any content-provider weirdness) with byte-count progress;

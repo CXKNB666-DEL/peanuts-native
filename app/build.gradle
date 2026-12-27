@@ -525,6 +525,8 @@ android {
         buildConfigField 'boolean', 'NX_MOD_KITS', "$nxModKits"   // whether a newer mod kit may come from the releases (dev.peanuts.build.ModKits)
         externalNativeBuild {
             cmake {
+                def py3Prop = providers.gradleProperty('nxPython3').getOrNull()
+                if (py3Prop) arguments "-DPython3_EXECUTABLE=${py3Prop.replace('\\', '/')}"
                 // -PnxGenericHost=true builds one libnxhost.so/libnxlaunch.so that loads any of nxGames' profiles at
                 // run time, instead of a compiled-in pair per title - gated here, not on by default, so the per-title path (today's APK) stays available.
                 arguments "-DNX_ZEROFG=${nxZerofg ? 'ON' : 'OFF'}"
@@ -646,6 +648,15 @@ def nxRustAndroid = tasks.register('nxRustAndroid') {
     inputs.property('ndkVersion', android.ndkVersion)
     outputs.dir(nxRustOut.map { it.dir('jni') })
     doLast {
+        def prebuiltRust = providers.gradleProperty('nxPrebuiltRust').getOrNull()
+        if (prebuiltRust) {
+            def pso = file(prebuiltRust)
+            if (!pso.isFile()) throw new GradleException("nxPrebuiltRust not found: $pso")
+            def so = nxRustOut.get().file('jni/arm64-v8a/libpeanuts_pack.so').asFile
+            so.parentFile.mkdirs()
+            java.nio.file.Files.copy(pso.toPath(), so.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            return
+        }
         def win = System.getProperty('os.name').toLowerCase(java.util.Locale.ROOT).contains('win')
         def tool = { String env, String name -> def home = new File(System.getProperty('user.home'), '.cargo/bin/' + (win ? "${name}.exe" : name)); providers.environmentVariable(env).getOrNull() ?: (home.isFile() ? home.path : name) }
         def cargo = tool('CARGO', 'cargo'), rustc = tool('RUSTC', 'rustc')

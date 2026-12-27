@@ -12,6 +12,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * DESIGN-MODS.md's "Mods" section, the shared contract between the per-game Mods UI (play-time: romfs overlay + cheats, this package) and the build-time
@@ -29,6 +30,27 @@ import java.util.Set;
  */
 public final class ModStore {
     private ModStore() {}
+
+    private static final long NRO_CACHE_TTL_MS = 15_000L;
+    private static final class NroCache {
+        final List<File> files; // null when only hasNro was cached
+        final boolean hasNro;
+        final long atMs;
+        NroCache(List<File> files, boolean hasNro, long atMs) { this.files = files; this.hasNro = hasNro; this.atMs = atMs; }
+    }
+    private static final ConcurrentHashMap<String, NroCache> NRO_CACHE = new ConcurrentHashMap<>();
+
+    /** Clears cached recursive NRO listings after a mod is installed, edited, toggled, or deleted */
+    public static void invalidateCache(File modDir) {
+        if (modDir == null) { NRO_CACHE.clear(); return; }
+        String p = modDir.getPath();
+        NRO_CACHE.remove(p);
+        File parent = modDir.getParentFile();
+        if (parent != null) {
+            String prefix = p + File.separator;
+            for (String k : NRO_CACHE.keySet()) if (k.equals(p) || k.startsWith(prefix)) NRO_CACHE.remove(k);
+        }
+    }
 
     public static final String KIND_FILES = "files";
     public static final String KIND_CODE = "code";
@@ -96,8 +118,13 @@ public final class ModStore {
             return false;
         }
         /** the NRO modules a mod's code loads at run time with nn::ro, which the build with mods rewrites (pack_android.py --mod-nro): every .nro among its SD card
-         *  files (Cobalt's plugins: engage/mods/&lt;mod&gt;/&lt;name&gt;.nro) and in romfs/skyline/plugins (Skyline's), in name order */
+         *  files (Cobalt's plugins: engage/mods/&lt;mod&gt;/&lt;name&gt;.nro) and in romfs/skyline/plugins (Skyline's), in name order.
+         *  Cached briefly in memory because Android FUSE recursive scans across large mod trees otherwise stall the UI thread on every tap/refresh. */
         public List<File> nros() {
+            String key = dir.getPath();
+            long now = System.currentTimeMillis();
+            NroCache hit = NRO_CACHE.get(key);
+            if (hit != null && hit.files != null && (now - hit.atMs) < NRO_CACHE_TTL_MS) return new ArrayList<>(hit.files);
             List<File> out = new ArrayList<>();
             File[] top = sdcard().listFiles();   // switch/ beside the game's folders holds homebrew apps, not the game's plugins
             if (top != null) {
@@ -108,9 +135,41 @@ public final class ModStore {
                 }
             }
             addNros(new File(new File(romfs(), "skyline"), "plugins"), out);
+            NRO_CACHE.put(key, new NroCache(java.util.Collections.unmodifiableList(new ArrayList<>(out)), !out.isEmpty(), now));
             return out;
         }
-        public boolean hasNros() { return !nros().isEmpty(); }
+        public boolean hasNros() {
+            String key = dir.getPath();
+            long now = System.currentTimeMillis();
+            NroCache hit = NRO_CACHE.get(key);
+            if (hit != null && (now - hit.atMs) < NRO_CACHE_TTL_MS) return hit.hasNro;
+            // Fast early-exit check without allocating/sorting full lists when uncached
+            boolean found = hasNroIn(new File(new File(romfs(), "skyline"), "plugins"));
+            if (!found) {
+                File[] top = sdcard().listFiles();
+                if (top != null) {
+                    for (File k : top) {
+                        if (k.isDirectory()) {
+                            if (!k.getName().equalsIgnoreCase("switch") && hasNroIn(k)) { found = true; break; }
+                        } else if (k.getName().toLowerCase(Locale.ROOT).endsWith(".nro")) {
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            NRO_CACHE.put(key, new NroCache(found ? null : java.util.Collections.emptyList(), found, now));
+            return found;
+        }
+        private static boolean hasNroIn(File d) {
+            File[] kids = d.listFiles();
+            if (kids == null) return false;
+            for (File k : kids) {
+                if (k.isDirectory()) { if (hasNroIn(k)) return true; }
+                else if (k.getName().toLowerCase(Locale.ROOT).endsWith(".nro")) return true;
+            }
+            return false;
+        }
         private static void addNros(File d, List<File> out) {
             File[] kids = d.listFiles();
             if (kids == null) return;
@@ -250,6 +309,7 @@ public final class ModStore {
      */
     public static void remove(File modsRoot, String titleId, String modFolderName, DeleteProgress progress) throws IOException {
         File root = gameDir(modsRoot, titleId), dir = new File(root, modFolderName);
+        invalidateCache(dir);
         if (!dir.exists()) return;
         File trash = new File(root, DELETING + modFolderName + "-" + System.currentTimeMillis());
         if (!dir.renameTo(trash)) { new File(dir, "mod.json").delete(); trash = dir; }   // no rename: without its manifest it is not a mod either
