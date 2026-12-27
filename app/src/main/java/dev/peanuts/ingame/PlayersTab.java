@@ -340,7 +340,10 @@ public final class PlayersTab extends LinearLayout {
             return true;
         });
         Window w = d.getWindow();
-        if (w != null) w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        if (w != null) {
+            w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+            dev.peanuts.ui.ZhCn.watchWindow(w);
+        }
         d.setOnShowListener(x -> {   // one field: the keyboard comes with it, the dialog stays above it
             in.requestFocus();
             InputMethodManager im = c.getSystemService(InputMethodManager.class);

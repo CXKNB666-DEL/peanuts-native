@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="not_supported_yet">暂不支持</string>
+    <string name="cheats_title">金手指</string>
+    <string name="cheats_caution">开启金手指后的数值会在游戏存档时一并保存。</string>
+    <string name="cheats_off">未开启金手指</string>
+    <string name="cheats_files_title">金手指文件</string>
+    <string name="cheats_files_note">游戏内置文件，以及你为当前游戏版本导入的大气层（Atmosphère）格式金手指文件</string>
+    <string name="cheats_shipped">%1$s（应用内置）</string>
+    <string name="cheats_shipped_missing">游戏内置文件：重新准备（Prepare）以添加到当前游戏包中</string>
+    <string name="cheats_import_file">导入金手指文件…</string>
+    <string name="cheats_export">导出金手指…</string>
+    <string name="cheats_import_zip">导入金手指压缩包…</string>
+    <string name="cheats_remove">移除</string>
+    <string name="cheats_imported">已导入 %1$s，下次启动游戏后将在游戏内菜单中显示。</string>
+    <string name="cheats_refused">未导入：%1$s</string>
+    <string name="cheats_zip_done">已导入 %1$d 个金手指文件及其开关状态。</string>
+    <string name="cheats_exported">金手指已导出。</string>
+    <string name="act_miis">Mii 角色</string>
+    <string name="act_picture">头像</string>
+    <string name="act_who_plays">当前玩家</string>
+    <string name="act_mii_editor">Mii 编辑器</string>
+    <string name="act_kits">构建套件与扩展组件</string>
+    <string name="act_theme">主题</string>
+    <string name="act_update">更新</string>
+    <string name="act_game">游戏详情</string>
+    <string name="act_gpu_driver">GPU 驱动</string>
+    <string name="act_controllers">手柄与控制器</string>
+    <string name="act_storage">花生原生存储管理</string>
+    <string name="act_add_mod">添加 Mod</string>
+    <string name="act_touch">虚拟按键</string>
+    <string name="act_colors">按键配色</string>
+    <string name="act_skin">按键皮肤</string>
+    <string name="act_edit_layout">编辑布局</string>
+</resources>

@@ -99,6 +99,7 @@ public final class Pop {
         Window w = d.getWindow();
         w.setWindowAnimations(Bars.moves(a) ? dev.peanuts.app.R.style.PeanutsPop : dev.peanuts.app.R.style.PeanutsSheetReduced);
         w.setFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);   // until it shows: a window that takes the focus brings the system's bars back
+        dev.peanuts.ui.ZhCn.watchWindow(w);
         frame(w.getDecorView());
     }
 
@@ -187,7 +188,9 @@ public final class Pop {
     }
 
     static TextView text(Context c, CharSequence s, float sp, int color) {
-        TextView t = new TextView(c);
+        TextView t = new TextView(c) {
+            @Override public void setText(CharSequence text, BufferType type) { super.setText(dev.peanuts.ui.ZhCn.tr(text), type); }
+        };
         t.setText(s);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
         t.setTextColor(color);

@@ -76,7 +76,9 @@ final class Ui {
     // ---- Text ----
 
     static TextView text(Context c, CharSequence s, float sp, int colorRes, int weight) {
-        TextView t = new TextView(c);
+        TextView t = new TextView(c) {
+            @Override public void setText(CharSequence text, BufferType type) { super.setText(dev.peanuts.ui.ZhCn.tr(text), type); }
+        };
         t.setText(s);
         t.setTextSize(sp);
         t.setTextColor(col(c, colorRes));
@@ -150,7 +152,7 @@ final class Ui {
             copy = button(c, "Copy details", Kind.QUIET, v -> {
                 android.content.ClipboardManager cm = c.getSystemService(android.content.ClipboardManager.class);
                 if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("Peanuts Native details", text.getText()));   // rebrand
-                android.widget.Toast.makeText(c, "Details copied", android.widget.Toast.LENGTH_SHORT).show();
+                android.widget.Toast.makeText(c, dev.peanuts.ui.ZhCn.tr("Details copied"), android.widget.Toast.LENGTH_SHORT).show();
             });
             copy.setPadding(dp(c, 4), 0, dp(c, 4), 0);
             copy.setVisibility(GONE);
@@ -424,6 +426,7 @@ final class Ui {
     static Button button(Context c, CharSequence s, Kind k, View.OnClickListener l) {
         Button b = new Button(c) {
             @Override public void setEnabled(boolean on) { super.setEnabled(on); setAlpha(on ? 1f : 0.42f); }
+            @Override public void setText(CharSequence text, BufferType type) { super.setText(dev.peanuts.ui.ZhCn.tr(text), type); }
         };
         b.setText(s);
         b.setAllCaps(false);

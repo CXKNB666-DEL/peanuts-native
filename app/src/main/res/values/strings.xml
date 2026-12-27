@@ -17,4 +17,20 @@
     <string name="cheats_refused">Not imported: %1$s</string>
     <string name="cheats_zip_done">Imported %1$d cheat files and the cheat switches.</string>
     <string name="cheats_exported">Cheats exported.</string>
+    <string name="act_miis">Peanuts Miis</string>
+    <string name="act_picture">Picture</string>
+    <string name="act_who_plays">Who\'s playing?</string>
+    <string name="act_mii_editor">Mii editor</string>
+    <string name="act_kits">Build kits and companions</string>
+    <string name="act_theme">Theme</string>
+    <string name="act_update">Update</string>
+    <string name="act_game">Game</string>
+    <string name="act_gpu_driver">GPU driver</string>
+    <string name="act_controllers">Controllers</string>
+    <string name="act_storage">Peanuts Native storage</string>
+    <string name="act_add_mod">Add mod</string>
+    <string name="act_touch">On-screen controller</string>
+    <string name="act_colors">Colors</string>
+    <string name="act_skin">Skin</string>
+    <string name="act_edit_layout">Edit layout</string>
 </resources>

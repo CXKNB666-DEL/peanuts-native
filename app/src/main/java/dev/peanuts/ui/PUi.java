@@ -78,7 +78,9 @@ public final class PUi {
     // ---- Text ----
 
     public static TextView text(Context c, CharSequence s, float sp, int colorRes, int weight) {
-        TextView t = new TextView(c);
+        TextView t = new TextView(c) {
+            @Override public void setText(CharSequence text, BufferType type) { super.setText(ZhCn.tr(text), type); }
+        };
         t.setText(s);
         t.setTextSize(sp);
         t.setTextColor(col(c, colorRes));
@@ -116,7 +118,7 @@ public final class PUi {
                 s.append(' ');   // read as a pause
                 s.setSpan(new Bar(), at, at + 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             }
-            s.append(parts[i]);
+            s.append(ZhCn.tr(parts[i]));
         }
         return s;
     }
@@ -189,7 +191,7 @@ public final class PUi {
             copy = button(c, "Copy details", Kind.QUIET, v -> {
                 android.content.ClipboardManager cm = c.getSystemService(android.content.ClipboardManager.class);
                 if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("Peanuts Native details", text.getText()));   // rebrand
-                android.widget.Toast.makeText(c, "Details copied", android.widget.Toast.LENGTH_SHORT).show();
+                android.widget.Toast.makeText(c, ZhCn.tr("Details copied"), android.widget.Toast.LENGTH_SHORT).show();
             });
             copy.setPadding(dp(c, 4), 0, dp(c, 4), 0);
             copy.setVisibility(GONE);
@@ -430,6 +432,7 @@ public final class PUi {
     public static Button button(Context c, CharSequence s, Kind k, View.OnClickListener l) {
         Button b = new Button(c) {
             @Override public void setEnabled(boolean on) { super.setEnabled(on); setAlpha(on ? 1f : 0.42f); }
+            @Override public void setText(CharSequence text, BufferType type) { super.setText(ZhCn.tr(text), type); }
         };
         b.setText(s);
         b.setAllCaps(false);
